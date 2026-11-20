@@ -62,6 +62,9 @@ export interface MatchInput {
   seller: Agent;
   buyer: Agent;
   config?: Partial<MatchConfig>;
+  // 턴이 기록될 때마다 부른다. 워커가 턴을 바로 저장·발행해 실시간 관전에 쓴다.
+  // 엔진은 I/O를 모르고, 기다렸다가 다음 턴으로 넘어갈 뿐이다. 콜백이 던지면 경기도 멈춘다.
+  onTurn?: (turn: TurnRecord) => void | Promise<void>;
 }
 
 export async function runMatch(input: MatchInput): Promise<MatchResult> {
@@ -101,6 +104,7 @@ export async function runMatch(input: MatchInput): Promise<MatchResult> {
     }
     if (record === null) throw new Error("unreachable: no attempt was made");
     turns.push(record);
+    await input.onTurn?.({ ...record, ...(record.action && { action: { ...record.action } }) });
 
     if (!record.valid) {
       return finish("forfeit", null, scoreForfeit(side), side, turns);

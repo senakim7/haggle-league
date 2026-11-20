@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { createAuth } from "../src/auth";
+import { MemoryMatchEvents } from "../src/match-events";
 
 const ORIGIN = "http://localhost:3000";
 const strategy: StrategyCard = { prompt: "세게 시작하고 천천히 양보한다.", params: { openingAggression: 70, concessionSpeed: 30 } };
@@ -29,6 +30,7 @@ beforeAll(async () => {
     auth,
     webOrigin: ORIGIN,
     queue: { enqueue: async (id) => void enqueued.push(id) },
+    events: new MemoryMatchEvents(),
     now: () => clock,
     randomSeed: () => 12345,
   });

@@ -7,3 +7,6 @@ coverage/
 .env.*
 !.env.example
 .quota/
+.next/
+next-env.d.ts
+*.tsbuildinfo

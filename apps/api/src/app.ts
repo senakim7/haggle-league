@@ -1,14 +1,19 @@
 import { createHash, getRandomValues } from "node:crypto";
 import { agents, agentVersions, type Db, matches, scenarios, turns, user } from "@haggle/db";
 import { drawLimits } from "@haggle/engine";
-import { HouseBotKind, Scenario, Side, StrategyCard } from "@haggle/schema";
-import { and, asc, count, desc, eq, gte } from "drizzle-orm";
+import { HouseBotKind, type MatchEvent, Scenario, Side, StrategyCard } from "@haggle/schema";
+import { and, asc, count, desc, eq, gt, gte } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import type { Auth } from "./auth";
+import type { MatchEvents } from "./match-events";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const HEARTBEAT_MS = 15_000;
+// 큐에서 오래 기다리는 경기에 연결이 영원히 붙어 있지 않게 끊는다. 클라이언트가 다시 붙으면 이어서 받는다.
+const MAX_STREAM_MS = 10 * 60_000;
 
 export const MAX_AGENTS_PER_USER = 3;
 export const PRACTICE_PER_DAY = 3;
@@ -21,6 +26,7 @@ export interface AppDeps {
   db: Db;
   auth: Auth;
   queue: MatchQueue;
+  events: MatchEvents;
   webOrigin: string;
   // 연습 횟수는 한국 시간 하루 단위로 센다. 테스트에서 시계를 바꿀 수 있게 주입한다.
   now?: () => Date;
@@ -34,7 +40,7 @@ const NewVersionBody = z.object({ strategy: StrategyCard });
 const PracticeBody = z.object({ agentId: z.uuid(), opponent: HouseBotKind, role: Side.default("seller") });
 
 export function createApp(deps: AppDeps) {
-  const { db, auth, queue, webOrigin } = deps;
+  const { db, auth, queue, events, webOrigin } = deps;
   const now = deps.now ?? (() => new Date());
   const randomSeed = deps.randomSeed ?? (() => getRandomValues(new Uint32Array(1))[0]!);
   const app = new Hono<Env>();
@@ -179,6 +185,8 @@ export function createApp(deps: AppDeps) {
         .insert(matches)
         .values({
           kind: "practice",
+          // 하루 횟수를 세는 시계와 같은 시계로 기록한다. DB 시계를 쓰면 둘이 어긋날 수 있다.
+          createdAt: now(),
           requestedBy: userId,
           scenarioId: scenario.id,
           seed,
@@ -237,6 +245,76 @@ export function createApp(deps: AppDeps) {
     });
   });
 
+  // 실시간 관전. 구독을 먼저 걸고 DB의 지난 턴을 보낸 뒤, 그 뒤로 오는 턴을 턴 번호로 중복 없이 이어 보낸다.
+  // 앱이 백그라운드에서 돌아오면 EventSource가 Last-Event-ID(마지막 턴 번호)로 다시 붙어 놓친 턴부터 받는다.
+  app.get("/api/matches/:id/stream", async (c) => {
+    const id = z.uuid().safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "경기를 찾을 수 없습니다" }, 404);
+    const [found] = await db.select({ id: matches.id }).from(matches).where(eq(matches.id, id.data));
+    if (!found) return c.json({ error: "경기를 찾을 수 없습니다" }, 404);
+    const lastSeen = Math.max(0, Number.parseInt(c.req.header("last-event-id") ?? "0", 10) || 0);
+
+    return streamSSE(c, async (stream) => {
+      const pending: MatchEvent[] = [];
+      let wake: (() => void) | null = null;
+      let closed = false;
+      const unsubscribe = await events.subscribe(found.id, (event) => {
+        pending.push(event);
+        wake?.();
+      });
+      stream.onAbort(() => {
+        closed = true;
+        wake?.();
+      });
+
+      let sent = lastSeen;
+      // 끝 이벤트를 보냈으면 true
+      const send = async (event: MatchEvent): Promise<boolean> => {
+        if (event.type === "end") {
+          await stream.writeSSE({ event: "end", data: JSON.stringify(event) });
+          return true;
+        }
+        if (event.turnNo <= sent) return false;
+        sent = event.turnNo;
+        await stream.writeSSE({ id: String(event.turnNo), event: "turn", data: JSON.stringify(event) });
+        return false;
+      };
+
+      try {
+        const backlog = await db
+          .select()
+          .from(turns)
+          .where(and(eq(turns.matchId, found.id), gt(turns.turnNo, sent)))
+          .orderBy(asc(turns.turnNo));
+        for (const t of backlog) await send(toLiveTurn(t));
+
+        const [current] = await db.select({ status: matches.status }).from(matches).where(eq(matches.id, found.id));
+        if (current?.status === "done" || current?.status === "void") {
+          for (const event of pending.splice(0)) if (event.type === "turn") await send(event);
+          await send({ type: "end", status: current.status });
+          return;
+        }
+
+        const deadline = now().getTime() + MAX_STREAM_MS;
+        while (!closed && now().getTime() < deadline) {
+          if (pending.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+              setTimeout(resolve, HEARTBEAT_MS);
+            });
+            wake = null;
+            // 프록시가 조용한 연결을 끊지 않도록 주석 한 줄을 보낸다.
+            if (pending.length === 0 && !closed) await stream.write(": ping\n\n");
+            continue;
+          }
+          for (const event of pending.splice(0)) if (await send(event)) return;
+        }
+      } finally {
+        await unsubscribe();
+      }
+    });
+  });
+
   async function ownAgent(id: string, userId: string) {
     if (!z.uuid().safeParse(id).success) return null;
     const [row] = await db
@@ -267,6 +345,10 @@ async function parseBody<T>(c: Context, schema: z.ZodType<T>): Promise<{ ok: tru
 function versionRow(agentId: string, version: number, strategy: StrategyCard) {
   const contentHash = createHash("sha256").update(JSON.stringify([strategy.prompt, strategy.params])).digest("hex");
   return { agentId, version, strategyPrompt: strategy.prompt, params: strategy.params, contentHash };
+}
+
+function toLiveTurn(t: typeof turns.$inferSelect): MatchEvent {
+  return { type: "turn", turnNo: t.turnNo, side: t.side, message: t.message, action: t.action, price: t.price, valid: t.valid };
 }
 
 // 한국은 서머타임이 없어 UTC+9로 고정이다.

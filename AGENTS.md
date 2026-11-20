@@ -7,7 +7,7 @@
 ```
 apps/
   sim/          하우스 봇 리그 시뮬레이터 CLI (pnpm sim)
-  web/          (4주차) Next.js
+  web/          Next.js: 로그인, 전략 편집기, 연습 경기 실시간 관전. /api는 rewrites로 API에 프록시
   mobile/       (7주차) Expo
   api/          Hono: Better Auth 로그인, 에이전트·버전 CRUD, 연습 경기 요청, 경기 조회
   worker/       BullMQ: 큐에서 경기를 꺼내 실행하고 턴·결과를 저장
@@ -40,7 +40,8 @@ docker compose up -d   # Postgres, Redis
 pnpm db:migrate
 pnpm db:seed           # 개발용 시나리오. 운영 DB에는 넣지 않는다
 pnpm api               # http://localhost:8787
-pnpm worker
+pnpm worker            # LLM 키가 없으면 DEV_FAKE_LLM=1로 하우스 봇이 대신 말한다
+pnpm web               # http://localhost:3000
 ```
 
 스키마를 바꾸면 `pnpm db:generate`로 마이그레이션을 만들고 함께 커밋한다.
@@ -68,10 +69,11 @@ pnpm worker
 5. **두 한도는 서로 독립으로 뽑는다.** 한쪽에서 다른 쪽을 계산하면 상대 한도를 추론할 수 있다.
 6. **시즌 시나리오는 비공개.** 레포에 들어간 시나리오는 공개된 것으로 본다.
 7. **LLM은 무료 티어만 쓴다.** 요금이 나올 수 있는 경로를 코드와 계정 양쪽에서 막는다. 아래 "LLM 무료 티어 원칙"을 따른다.
-8. **한도와 속마음은 경기가 끝나기 전 어떤 API 응답에도 없다.** 전략 프롬프트는 주인 전용 경로에서만 나간다.
+8. **한도와 속마음은 경기가 끝나기 전 어떤 API 응답에도 없다.** 관전 이벤트(SSE)에는 끝난 뒤에도 담지 않는다. 전략 프롬프트는 주인 전용 경로에서만 나간다.
 9. **남의 리소스는 404로 답한다.** 모든 API가 요청자와 소유자를 대조하고, 존재 여부도 알려 주지 않는다. `api.test.ts`에 다른 사용자로 요청하는 테스트가 있다.
-10. **경기 반영은 한 번만.** 상태는 조건부 UPDATE로만 `queued → running → done/void`로 바뀌고, 턴은 `(match_id, turn_no)` 유니크로 막는다. 도중에 죽은 경기는 이어 붙이지 않고 무효로 한다.
+10. **경기 반영은 한 번만.** 상태는 조건부 UPDATE로만 `queued → running → done/void`로 바뀌고, 턴은 `(match_id, turn_no)` 유니크로 막는다. 도중에 죽은 경기는 이어 붙이지 않고 무효로 한다. 턴은 기록되는 즉시 DB에 넣은 뒤 발행한다. 그래야 늦게 붙은 관전자가 DB에서 같은 턴을 받고, 무효가 된 경기에도 그때까지의 턴이 남는다.
 11. **쓰기 요청은 우리 출처와 JSON만 받는다.** 다른 Origin의 쓰기와 `application/json`이 아닌 본문은 거부한다. `AUTH_DEV_LOGIN`은 운영에서 켜면 API가 시작되지 않는다.
+12. **개발용 우회는 운영에서 켜지지 않는다.** `AUTH_DEV_LOGIN`, `DEV_FAKE_LLM`은 `NODE_ENV=production`이면 시작 단계에서 실패한다.
 
 ## LLM 무료 티어 원칙
 

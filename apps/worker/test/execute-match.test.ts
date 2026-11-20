@@ -3,6 +3,7 @@ import { agents, agentVersions, matches, scenarios, turns, user } from "@haggle/
 import { createTestDb } from "@haggle/db/testing";
 import type { AgentView } from "@haggle/engine";
 import { devScenarios } from "@haggle/scenarios";
+import type { MatchEvent } from "@haggle/schema";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type ExecuteDeps, executeMatch } from "../src/execute-match";
@@ -89,7 +90,35 @@ describe("executeMatch", () => {
     expect(row).toMatchObject({ status: "void", outcome: null });
   });
 
-  it("voids the match without storing turns when the LLM provider fails", async () => {
+  it("saves and publishes each turn while the match is running, without private notes", async () => {
+    const m = await queuedMatch();
+    const events: { event: MatchEvent; storedTurns: number }[] = [];
+    await executeMatch(db, m.id, {
+      ...fakeLlm,
+      publish: async (_id, event) => {
+        const stored = await db.select().from(turns).where(eq(turns.matchId, m.id));
+        events.push({ event, storedTurns: stored.length });
+      },
+    });
+    const turnEvents = events.filter((e) => e.event.type === "turn");
+    // 발행 시점에 그 턴이 이미 DB에 있어야, 늦게 들어온 관전자가 DB에서 같은 턴을 받는다
+    turnEvents.forEach((e, i) => expect(e.storedTurns).toBe(i + 1));
+    expect(events.at(-1)?.event).toEqual({ type: "end", status: "done" });
+    expect(JSON.stringify(events)).not.toContain("privateNote");
+  });
+
+  it("keeps the match going when publishing fails", async () => {
+    const m = await queuedMatch();
+    const outcome = await executeMatch(db, m.id, {
+      ...fakeLlm,
+      publish: async () => {
+        throw new Error("redis down");
+      },
+    });
+    expect(outcome.status).toBe("done");
+  });
+
+  it("voids the match when the LLM provider fails, keeping the turns played so far", async () => {
     const m = await queuedMatch();
     const broken: ExecuteDeps = {
       modelKey: "test/broken",

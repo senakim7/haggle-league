@@ -7,6 +7,7 @@ import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { createApp } from "./app";
 import { createAuth } from "./auth";
+import { RedisMatchEvents } from "./match-events";
 
 const root = process.env.INIT_CWD ?? process.cwd();
 const envPath = resolve(root, ".env");
@@ -42,6 +43,7 @@ const app = createApp({
   db,
   auth,
   webOrigin,
+  events: new RedisMatchEvents(new Redis(required("REDIS_URL"))),
   queue: {
     async enqueue(matchId) {
       // 작업 ID = 경기 ID. 같은 경기를 두 번 넣어도 BullMQ가 하나만 받는다.

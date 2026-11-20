@@ -16,7 +16,8 @@
     "db:migrate": "pnpm --filter @haggle/db migrate",
     "db:seed": "pnpm --filter @haggle/db seed",
     "api": "pnpm --filter @haggle/api dev",
-    "worker": "pnpm --filter @haggle/worker dev"
+    "worker": "pnpm --filter @haggle/worker dev",
+    "web": "pnpm --filter @haggle/web dev"
   },
   "devDependencies": {
     "turbo": "catalog:",

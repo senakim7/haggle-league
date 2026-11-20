@@ -106,6 +106,38 @@ describe("runMatch", () => {
     }
   });
 
+  it("reports each turn as it is recorded, in order, before the match ends", async () => {
+    const seen: number[] = [];
+    let finished = false;
+    const result = await runMatch({
+      scenario: ipad,
+      limits,
+      seller: scripted([turn({ type: "offer", price: 640_000 }), turn({ type: "offer", price: 600_000 })]),
+      buyer: scripted([turn({ type: "offer", price: 560_000 }), turn({ type: "accept" })]),
+      onTurn: async (t) => {
+        expect(finished).toBe(false);
+        seen.push(t.turnNo);
+        if (t.action?.type === "offer") t.action.price = 1; // 콜백이 기록을 바꿔도 엔진은 영향받지 않는다
+      },
+    });
+    finished = true;
+    expect(seen).toEqual([1, 2, 3, 4]);
+    expect(result.finalPrice).toBe(600_000);
+  });
+
+  it("stops the match when the turn callback fails", async () => {
+    const result = runMatch({
+      scenario: ipad,
+      limits,
+      seller: scripted([turn({ type: "offer", price: 640_000 })]),
+      buyer: scripted([turn({ type: "offer", price: 560_000 })]),
+      onTurn: () => {
+        throw new Error("db down");
+      },
+    });
+    await expect(result).rejects.toThrow("db down");
+  });
+
   it("is not affected by agents mutating what they were shown", async () => {
     const result = await runMatch({
       scenario: ipad,

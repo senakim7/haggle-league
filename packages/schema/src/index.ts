@@ -41,6 +41,24 @@ export const MATCH_QUEUE = "matches";
 export const MatchJob = z.object({ matchId: z.uuid() });
 export type MatchJob = z.infer<typeof MatchJob>;
 
+// 워커가 Redis로 발행하고 API가 SSE로 흘려보내는 관전 이벤트. 상대에게 공개된 정보만 담는다(속마음·한도 없음).
+export const LiveTurn = z.object({
+  type: z.literal("turn"),
+  turnNo: z.number().int().positive(),
+  side: Side,
+  message: z.string(),
+  action: z.enum(["offer", "accept", "walk_away"]).nullable(),
+  price: z.number().int().nullable(),
+  valid: z.boolean(),
+});
+export const LiveEnd = z.object({ type: z.literal("end"), status: z.enum(["done", "void"]) });
+export const MatchEvent = z.discriminatedUnion("type", [LiveTurn, LiveEnd]);
+export type MatchEvent = z.infer<typeof MatchEvent>;
+
+export function matchChannel(matchId: string): string {
+  return `match:${matchId}`;
+}
+
 export const HouseBotKind = z.enum(["holdout", "conceder", "mirror"]);
 export type HouseBotKind = z.infer<typeof HouseBotKind>;
 

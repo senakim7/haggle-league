@@ -23,7 +23,17 @@ export function createAuth(db: Db, env: AuthEnv) {
     }),
     emailAndPassword: { enabled: env.devLogin },
     socialProviders: {
-      ...(env.github && { github: { ...env.github, mapProfileToUser: () => ({ image: undefined }) } }),
+      // 설계상 닉네임과 계정 ID만 받는다. GitHub가 주는 실제 이메일도 저장하지 않는다.
+      ...(env.github && {
+        github: {
+          ...env.github,
+          mapProfileToUser: (profile: { id: string | number }) => ({
+            email: `github-${profile.id}@users.haggle.invalid`,
+            emailVerified: false,
+            image: undefined,
+          }),
+        },
+      }),
       ...(env.kakao && {
         kakao: {
           ...env.kakao,
