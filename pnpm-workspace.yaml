@@ -4,7 +4,7 @@ packages:
 
 catalog:
   "@electric-sql/pglite": ^0.3.16
-  "@hono/node-server": ^1.19.18
+  "@hono/node-server": 2.1.6
   "@ai-sdk/google": ^3.0.140
   "@ai-sdk/mistral": ^3.0.78
   "@tailwindcss/postcss": 4.3.4
@@ -32,3 +32,8 @@ catalog:
 
 onlyBuiltDependencies:
   - esbuild
+
+# drizzle-kit이 끌고 오는 @esbuild-kit의 esbuild 0.18은 개발 서버 취약점(GHSA-67mh-4wv8-2f99)이 있다.
+# 그 기능은 쓰지 않지만 경고를 남기지 않으려고 고친 버전으로 맞춘다. drizzle-kit이 의존성을 정리하면 지운다.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": 0.25.12
